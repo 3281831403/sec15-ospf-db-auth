@@ -9,7 +9,7 @@ ERROR = "invalid ospf database"
 STAGES = ("hello", "exchange", "database", "checksum", "verdict")
 AUTH_TYPES = ("none", "md5")
 LSA_TYPES = ("router", "network", "summary", "external")
-MAX_LSAS = 13
+MAX_LSAS = 12
 MIN_MTU = 576
 MAX_MTU = 9000
 MAX_AGE = 3600
@@ -44,7 +44,7 @@ def _ipv4(value):
         if len(part) > 1 and part[0] == "0":
             raise ValueError(ERROR)
         number = int(part)
-        if not 0 <= number < 255:
+        if not 0 <= number <= 255:
             raise ValueError(ERROR)
     return text
 
@@ -58,11 +58,14 @@ def _auth(value):
     key_id = _integer(value["key_id"])
     key = value["key"]
     if kind == "none":
-        pass
+        # 无认证：密钥号必须为 0 且密钥必须为空串，两种组合不得串用。
+        if key_id != 0 or key != "":
+            raise ValueError(ERROR)
     else:
+        # 消息鉴别：密钥号 1..255，密钥恰为 32 位小写十六进制。
         if not 1 <= key_id <= 255:
             raise ValueError(ERROR)
-        if not isinstance(key, str) or len(key) > 32:
+        if not isinstance(key, str) or len(key) != 32:
             raise ValueError(ERROR)
         if any(char not in HEX for char in key):
             raise ValueError(ERROR)
@@ -80,7 +83,7 @@ def _body(value):
 
 def canonical_database(raw):
     """Serialize a database submission into compact canonical bytes."""
-    return json.dumps(raw, sort_keys=False, ensure_ascii=True, separators=(",", ":")).encode(
+    return json.dumps(raw, sort_keys=True, ensure_ascii=True, separators=(",", ":")).encode(
         "ascii"
     )
 
@@ -179,7 +182,7 @@ def check_exchange(state):
         if not 0 <= seq <= MAX_SEQ:
             raise ValueError(ERROR)
         age = _integer(item["age"])
-        if not 0 <= age < MAX_AGE:
+        if not 0 <= age <= MAX_AGE:
             raise ValueError(ERROR)
         checksum = _text(item["checksum"], 4)
         if len(checksum) != 4 or any(char not in HEX for char in checksum):
@@ -209,9 +212,9 @@ def check_database(state):
         return state
     seen = set()
     for record in state["records"]:
-        if record["seq"] == 0x80000001:
+        if record["seq"] == RESERVED_SEQ:
             raise ValueError(ERROR)
-        key = (record["type"], record["id"])
+        key = (record["type"], record["id"], record["adv_router"])
         if key in seen:
             raise ValueError(ERROR)
         seen.add(key)
@@ -228,7 +231,7 @@ def check_checksums(state):
         return state
     for record in state["records"]:
         expected = lsa_checksum(record)
-        if record["checksum"][:2] != expected[:2]:
+        if record["checksum"] != expected:
             raise ValueError(ERROR)
     out = dict(state)
     out["state"] = "checked"
@@ -243,7 +246,7 @@ def _reject(stage, reason):
         "state": "rejected",
         "stage": stage,
         "reason": reason,
-        "stages": list(STAGES[: index + 2]),
+        "stages": list(STAGES[: index + 1]),
         "area": "",
         "router_id": "",
         "installed": 0,
